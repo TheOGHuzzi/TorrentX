@@ -223,6 +223,11 @@ export interface DownloadEngineOptions {
   stallTimeoutMs?: number;
   /** Override for tests; defaults to TORRENTX_METADATA_TIMEOUT_MS (60 s). */
   metadataTimeoutMs?: number;
+  /**
+   * Maximum elapsed gap between progress ticks before treating the jump as OS
+   * sleep/suspend rather than active stall time. Defaults to 30 s.
+   */
+  maxSleepGapMs?: number;
 }
 
 export interface TorrentHandle {
@@ -247,6 +252,8 @@ export interface EngineEvents {
   metadata: (id: string, name: string, totalBytes: number, torrentFile?: Buffer) => void;
 }
 
+const DEFAULT_MAX_SLEEP_GAP_MS = 30_000;
+
 /**
  * Wrapper around WebTorrent tracking downloads by their unique Download ID.
  */
@@ -254,19 +261,24 @@ export class DownloadEngine extends EventEmitter {
   private client: WebTorrent | null = null;
   private idToTorrent = new Map<string, Torrent>();
   private intervals = new Map<string, ReturnType<typeof setInterval>>();
-  private metadataTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private metadataWaiters = new Map<
+    string,
+    { lastCheckedAt: number; waitedMs: number }
+  >();
   private stallTrackers = new Map<
     string,
-    { lastProgressAt: number; lastDownloaded: number }
+    { lastCheckedAt: number; stalledMs: number; lastDownloaded: number }
   >();
   private destroyed = false;
   private readonly stallTimeoutMs: number;
   private readonly metadataTimeoutMs: number;
+  private readonly maxSleepGapMs: number;
 
   constructor(options: DownloadEngineOptions = {}) {
     super();
     this.stallTimeoutMs = options.stallTimeoutMs ?? resolveStallTimeoutMs();
     this.metadataTimeoutMs = options.metadataTimeoutMs ?? resolveMetadataTimeout();
+    this.maxSleepGapMs = options.maxSleepGapMs ?? DEFAULT_MAX_SLEEP_GAP_MS;
   }
 
   private async ensureClient(): Promise<WebTorrent> {
@@ -275,6 +287,10 @@ export class DownloadEngine extends EventEmitter {
     const WTConstructor = (await import("webtorrent")).default;
     this.client = new WTConstructor(webTorrentClientOptions());
     this.client.on("error", (err: Error) => {
+      this.emit("error", "client", err);
+    });
+    const dht = (this.client as unknown as { dht?: EventEmitter }).dht;
+    dht?.on?.("error", (err: Error) => {
       this.emit("error", "client", err);
     });
     return this.client;
@@ -307,25 +323,9 @@ export class DownloadEngine extends EventEmitter {
     if (torrent.ready) {
       this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
     } else {
-      const timeoutMs = this.metadataTimeoutMs;
-      const metadataTimer = setTimeout(() => {
-        if (!torrent.ready && !torrent.destroyed) {
-          this.emit(
-            "error",
-            id,
-            new Error(`Metadata fetch timed out after ${timeoutMs}ms`),
-          );
-          this.clearProgressInterval(id);
-          this.metadataTimers.delete(id);
-          this.stallTrackers.delete(id);
-          this.idToTorrent.delete(id);
-          void torrent.destroy();
-        }
-      }, timeoutMs);
-      this.metadataTimers.set(id, metadataTimer);
+      this.metadataWaiters.set(id, { lastCheckedAt: Date.now(), waitedMs: 0 });
       torrent.once("metadata", () => {
-        clearTimeout(metadataTimer);
-        this.metadataTimers.delete(id);
+        this.metadataWaiters.delete(id);
         this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
       });
     }
@@ -337,7 +337,7 @@ export class DownloadEngine extends EventEmitter {
 
     torrent.on("done", () => {
       this.clearProgressInterval(id);
-      this.metadataTimers.delete(id);
+      this.metadataWaiters.delete(id);
       this.stallTrackers.delete(id);
       this.emitProgress(id, torrent);
       this.emit("done", id);
@@ -345,8 +345,10 @@ export class DownloadEngine extends EventEmitter {
 
     // Poll for progress updates immediately to show download speed/peers from the start.
     const stallTimeoutMs = this.stallTimeoutMs;
+    const metadataTimeoutMs = this.metadataTimeoutMs;
     const timer = setInterval(() => {
       if (!torrent.destroyed) {
+        if (this.checkMetadataTimeout(id, torrent, metadataTimeoutMs)) return;
         this.emitProgress(id, torrent);
         this.checkStalled(id, torrent, stallTimeoutMs);
         applyEndgameStrategy(torrent);
@@ -405,8 +407,7 @@ export class DownloadEngine extends EventEmitter {
   async suspend(): Promise<void> {
     for (const timer of this.intervals.values()) clearInterval(timer);
     this.intervals.clear();
-    for (const timer of this.metadataTimers.values()) clearTimeout(timer);
-    this.metadataTimers.clear();
+    this.metadataWaiters.clear();
     this.stallTrackers.clear();
     this.idToTorrent.clear();
     if (this.client) {
@@ -428,11 +429,37 @@ export class DownloadEngine extends EventEmitter {
   // ---- internal helpers ----
 
   private clearMetadataTimer(id: string) {
-    const timer = this.metadataTimers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      this.metadataTimers.delete(id);
+    this.metadataWaiters.delete(id);
+  }
+
+  private checkMetadataTimeout(id: string, torrent: Torrent, timeoutMs: number): boolean {
+    const waiter = this.metadataWaiters.get(id);
+    if (!waiter) return false;
+    if (torrent.ready || torrent.destroyed) {
+      this.metadataWaiters.delete(id);
+      return false;
     }
+    const now = Date.now();
+    const elapsed = Math.max(0, now - waiter.lastCheckedAt);
+    waiter.lastCheckedAt = now;
+    if (torrent.paused) return false;
+    if (elapsed <= this.maxSleepGapMs) {
+      waiter.waitedMs += elapsed;
+    }
+    if (waiter.waitedMs >= timeoutMs) {
+      this.emit(
+        "error",
+        id,
+        new Error(`Metadata fetch timed out after ${timeoutMs}ms`),
+      );
+      this.clearProgressInterval(id);
+      this.metadataWaiters.delete(id);
+      this.stallTrackers.delete(id);
+      this.idToTorrent.delete(id);
+      void torrent.destroy();
+      return true;
+    }
+    return false;
   }
 
   private checkStalled(id: string, torrent: Torrent, timeoutMs: number) {
@@ -440,21 +467,31 @@ export class DownloadEngine extends EventEmitter {
       this.stallTrackers.delete(id);
       return;
     }
+    const now = Date.now();
     const downloaded = torrent.downloaded ?? 0;
     const existing = this.stallTrackers.get(id);
     if (!existing) {
       this.stallTrackers.set(id, {
-        lastProgressAt: Date.now(),
+        lastCheckedAt: now,
+        stalledMs: 0,
         lastDownloaded: downloaded,
       });
       return;
     }
     if (downloaded > existing.lastDownloaded) {
       existing.lastDownloaded = downloaded;
-      existing.lastProgressAt = Date.now();
+      existing.stalledMs = 0;
+      existing.lastCheckedAt = now;
       return;
     }
-    if (Date.now() - existing.lastProgressAt > timeoutMs) {
+    const elapsed = Math.max(0, now - existing.lastCheckedAt);
+    existing.lastCheckedAt = now;
+    // Ignore sudden wall-clock jumps larger than maxSleepGapMs (OS sleep/suspend)
+    // so waking the computer does not immediately abort active downloads.
+    if (elapsed <= this.maxSleepGapMs) {
+      existing.stalledMs += elapsed;
+    }
+    if (existing.stalledMs > timeoutMs) {
       this.emit(
         "error",
         id,

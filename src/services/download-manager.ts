@@ -510,7 +510,7 @@ export class DownloadManager extends EventEmitter {
       // Client-level errors (tracker announce failures etc.) are not tied to
       // a single download — surface them without touching any record.
       if (id === "client") {
-        this.emit("error", err);
+        this.emitError(err);
         return;
       }
 
@@ -525,7 +525,7 @@ export class DownloadManager extends EventEmitter {
       }
       void this.store.updateRecord(id, patch).then(() => {
         const updated = this.store.getById(id);
-        if (updated) this.emit("error", this.toItem(updated));
+        if (updated) this.emitError(this.toItem(updated));
         void this.tryFallback(id, err.message);
         this.promoteNext();
       });
@@ -561,7 +561,7 @@ export class DownloadManager extends EventEmitter {
               errorMessage: err.message,
             });
             const updated = this.store.getById(id);
-            if (updated) this.emit("error", this.toItem(updated));
+            if (updated) this.emitError(this.toItem(updated));
             this.promoteNext();
           });
         }
@@ -596,6 +596,13 @@ export class DownloadManager extends EventEmitter {
   /** Emit helper with the fallback event typed. */
   private emitFallback(deadId: string, item: DownloadItem, reason: string): void {
     this.emit("fallback", deadId, item, reason);
+  }
+
+  /** Emit "error" only if listeners exist so EventEmitter never crashes Node. */
+  private emitError(payload: DownloadItem | Error): void {
+    if (this.listenerCount("error") > 0) {
+      this.emit("error", payload);
+    }
   }
 
   private toItem(record: DownloadRecord): DownloadItem {

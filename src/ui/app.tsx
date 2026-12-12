@@ -2,6 +2,7 @@ import { Box, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SearchEngine } from "../core/search-engine.js";
 import type { DownloadManager } from "../services/download-manager.js";
+import type { DownloadItem } from "../types/download.js";
 import { MagnetActions } from "../services/magnet-actions.js";
 import { pickReleaseTiers } from "../services/release-tiers.js";
 import { pickSeasonChoices } from "../services/season-choices.js";
@@ -376,15 +377,24 @@ export function TorrentXApp({ engine, options, downloadManager, initialTorrentOr
       setVpnStatus(status);
       setNotice(`VPN connected (${status.interfaceName ?? "tunnel"}) — resuming`);
     };
+    const onError = (payload: DownloadItem | Error) => {
+      if (payload instanceof Error) {
+        setNotice(`Download engine warning: ${truncate(payload.message, 48)}`);
+      } else if (payload.errorMessage) {
+        setNotice(`${truncate(payload.title, 26)} failed: ${truncate(payload.errorMessage, 32)}`);
+      }
+    };
     downloadManager.on("fallback", onFallback);
     downloadManager.on("relocated", onRelocated);
     downloadManager.on("vpn-dropped", onVpnDropped);
     downloadManager.on("vpn-restored", onVpnRestored);
+    downloadManager.on("error", onError);
     return () => {
       downloadManager.off("fallback", onFallback);
       downloadManager.off("relocated", onRelocated);
       downloadManager.off("vpn-dropped", onVpnDropped);
       downloadManager.off("vpn-restored", onVpnRestored);
+      downloadManager.off("error", onError);
     };
   }, [downloadManager]);
 

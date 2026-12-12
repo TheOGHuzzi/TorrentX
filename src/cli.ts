@@ -25,12 +25,18 @@ import { shouldWarmupDns, warmupDns } from "./services/dns-warmup.js";
 import { preconnectSources, shouldPreconnect } from "./services/preconnect.js";
 import type { MediaType } from "./types/search.js";
 import type { SearchEngine as SearchEngineType } from "./core/search-engine.js";
+import { installProcessErrorGuards } from "./services/process-guard.js";
 import { runInteractive } from "./ui/interactive.js";
 
 const VERSION = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 ).version as string;
 const config = createConfig();
+installProcessErrorGuards({
+  onFatalError: () => {
+    void shutdown();
+  },
+});
 
 // Initialize adaptive source health tracking (learns from past sessions)
 const healthTracker = new SourceHealthTracker(undefined, {
