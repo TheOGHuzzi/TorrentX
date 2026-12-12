@@ -23,6 +23,8 @@ npm install -g torrentx
 torrentx
 ```
 
+If `npm install -g torrentx` fails on `ip-set` (`preinstall` / `npx only-allow pnpm`), run `npm install -g torrentx --ignore-scripts` — TorrentX applies its runtime patches automatically.
+
 **Homebrew (macOS / Linux):**
 
 ```bash
@@ -357,6 +359,16 @@ export TORRENTX_DOWNLOAD_DIR="/path/to/downloads"
 ### A source is always failing
 
 Run `torrentx doctor`. If it reports the site as blocked, use Tor or a proxy (above). TorrentX keeps working with the sources that do answer, and after a few failures it stops scheduling a dead source early in the search.
+
+### Global npm install fails on `ip-set`
+
+An upstream WebTorrent sub-dependency (`ip-set@3.0.0`) ships `"preinstall": "npx only-allow pnpm"`, which can fail with `ENOENT` on Windows or when `.npmrc` restricts install scripts (`allow-scripts`). Install with scripts skipped instead:
+
+```bash
+npm install -g torrentx --ignore-scripts
+```
+
+TorrentX applies its WebTorrent fixes automatically at runtime, so everything works normally without `preinstall`/`postinstall` scripts.
 
 ---
 
