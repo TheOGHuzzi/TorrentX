@@ -3,11 +3,12 @@ import { loadOrCreateDhtNodeId } from "./dht-identity.js";
 import { configuredTrackers } from "../utils/trackers.js";
 
 const DEFAULT_MAX_CONNS = 350;
-const DEFAULT_STORE_CACHE_SLOTS = 96;
+const DEFAULT_STORE_CACHE_SLOTS = 8;
 const DEFAULT_MAX_WEB_CONNS = 16;
 const DEFAULT_METADATA_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_PARALLEL_DOWNLOADS = 3;
 const DEFAULT_STALL_TIMEOUT_MS = 15 * 60_000;
+const MAX_DEFAULT_CACHE_BYTES = 128 * 1024 * 1024;
 
 type DownloadStrategy = "rarest" | "sequential";
 
@@ -33,9 +34,9 @@ function readBoundedInteger(
 }
 
 function readStrategy(): DownloadStrategy {
-  return process.env.TORRENTX_DOWNLOAD_STRATEGY === "sequential"
-    ? "sequential"
-    : "rarest";
+  return process.env.TORRENTX_DOWNLOAD_STRATEGY === "rarest"
+    ? "rarest"
+    : "sequential";
 }
 
 /**
@@ -50,11 +51,29 @@ export function resolveDownloadTuning(): DownloadTuning {
     storeCacheSlots: readBoundedInteger(
       "TORRENTX_STORE_CACHE_SLOTS",
       DEFAULT_STORE_CACHE_SLOTS,
-      8,
+      0,
       512,
     ),
     strategy: readStrategy(),
   };
+}
+
+/**
+ * Cap cache slots according to torrent piece size so large torrents with 16–32 MiB
+ * pieces cannot balloon the LRU store cache in RAM. Explicit env overrides are
+ * respected, though still bounded by `resolveDownloadTuning()`.
+ */
+export function cacheSlotsForPieceLength(
+  slots: number,
+  pieceLengthBytes?: number,
+  maxCacheBytes = MAX_DEFAULT_CACHE_BYTES,
+): number {
+  if (slots <= 0) return 0;
+  if (!pieceLengthBytes || !Number.isFinite(pieceLengthBytes) || pieceLengthBytes <= 0) {
+    return slots;
+  }
+  const budgetSlots = Math.max(1, Math.floor(maxCacheBytes / pieceLengthBytes));
+  return Math.min(slots, budgetSlots);
 }
 
 /**
@@ -129,18 +148,22 @@ export function webTorrentClientOptions(
 }
 
 /**
- * Apply the same peer-discovery settings to magnets and cached .torrent files.
- * Rarest-piece selection makes better use of multiple independent peers.
+ * Apply peer-discovery settings to magnets and cached .torrent files.
+ *
+ * Sequential piece selection completes in-progress pieces contiguously so
+ * blocks flush to disk instead of accumulating unfinished piece buffers across
+ * RAM (which caused OOM kills on large torrents with many peers).
  */
 export function torrentAddOptions(
   downloadPath: string,
   tuning = resolveDownloadTuning(),
+  pieceLengthBytes?: number,
 ): TorrentOptions {
   return {
     path: downloadPath,
     announce: configuredTrackers(),
     strategy: tuning.strategy,
-    storeCacheSlots: tuning.storeCacheSlots,
+    storeCacheSlots: cacheSlotsForPieceLength(tuning.storeCacheSlots, pieceLengthBytes),
     maxWebConns: tuning.maxWebConns,
   };
 }

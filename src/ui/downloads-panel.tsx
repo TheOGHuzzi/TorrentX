@@ -1,13 +1,13 @@
 import { Box, Text, useInput } from "ink";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DownloadManager } from "../services/download-manager.js";
 import type { TorrentXConfig } from "../types/config.js";
 import type { DownloadItem, DownloadStatus } from "../types/download.js";
 import { formatSize } from "../utils/size.js";
 import { truncate } from "../utils/text.js";
 import { ProgressBar } from "./progress-bar.js";
-import { isWatchable, openDownload, playableFileFor } from "../services/reveal.js";
-import { fetchSubtitleFor } from "../services/subtitle-actions.js";
+import { isWatchable, openDownload, playableFilesFor } from "../services/reveal.js";
+import { fetchSubtitlesForDownload } from "../services/subtitle-actions.js";
 import { TUI_COLOR, TUI_ICON } from "./tui-theme.js";
 import { visibleWindow, wrapIndex } from "./tui-utils.js";
 
@@ -70,6 +70,7 @@ export function DownloadsPanel({
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  const subsBusyRef = useRef(false);
 
   // Listen to manager events with a 200ms throttle for UI updates, matching torlink exactly.
   useEffect(() => {
@@ -157,28 +158,56 @@ export function DownloadsPanel({
             setNotice(error instanceof Error ? error.message : String(error)),
           );
       } else if (input === "s" && selected) {
-        // Fetch subtitles next to the video, so a foreign film is watchable.
+        // Fetch subtitles next to every video (film or TV season pack).
+        if (subsBusyRef.current) return;
         if (!isWatchable(selected)) {
           setNotice("Subtitles can be fetched once the download finishes.");
           return;
         }
-        const video = playableFileFor(selected);
-        if (!video) {
+        const videos = playableFilesFor(selected);
+        if (videos.length === 0) {
           setNotice("No video file found in that download.");
           return;
         }
-        setNotice("Finding subtitles…");
-        void fetchSubtitleFor(video, selected.title, config ? { config } : undefined)
-          .then((saved) =>
-            setNotice(
-              saved
-                ? `Subtitles saved: ${truncate(saved.split(/[\\/]/).pop() ?? saved, 34)}`
-                : "No subtitles found for that one.",
-            ),
-          )
+        subsBusyRef.current = true;
+        setNotice(
+          videos.length > 1
+            ? `Finding subtitles (1/${videos.length})…`
+            : "Finding subtitles…",
+        );
+        void fetchSubtitlesForDownload(selected, {
+          ...(config ? { config } : {}),
+          onProgress: (done, total) => {
+            if (total > 1) setNotice(`Finding subtitles (${done}/${total})…`);
+          },
+        })
+          .then(({ total, saved, skipped }) => {
+            if (total === 1) {
+              const first = saved[0];
+              if (first) {
+                setNotice(`Subtitles saved: ${truncate(first.split(/[\\/]/).pop() ?? first, 34)}`);
+              } else if (skipped === 1) {
+                setNotice("Subtitles already exist beside that video.");
+              } else {
+                setNotice("No subtitles found for that one.");
+              }
+              return;
+            }
+            if (saved.length > 0) {
+              const extra = skipped > 0 ? ` (${skipped} already had subs)` : "";
+              setNotice(`Subtitles saved for ${saved.length}/${total} episodes${extra}.`);
+            } else if (skipped === total) {
+              setNotice(`All ${total} episodes already have subtitles.`);
+            } else {
+              setNotice(`No subtitles found for ${total} episodes.`);
+            }
+          })
           .catch((error: unknown) =>
             setNotice(error instanceof Error ? error.message : String(error)),
-          );
+          )
+          .finally(() => {
+            subsBusyRef.current = false;
+          });
       }
     },
     { isActive: active },

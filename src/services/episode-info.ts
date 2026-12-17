@@ -1,3 +1,5 @@
+import { basename, dirname } from "node:path";
+
 /**
  * What a TV release actually contains: one episode, a range of episodes, a
  * whole season, or the whole series.
@@ -104,6 +106,43 @@ export function parseEpisode(title: string): EpisodeInfo {
 export function looksLikeSeries(title: string): boolean {
   const info = parseEpisode(title);
   return info.pack || info.episode !== undefined;
+}
+
+/**
+ * Extract `{ season, episode }` from a video file path, falling back to its
+ * parent folder or torrent title for the season number (e.g. `Season 1/05 - Pilot.mkv`).
+ */
+export function resolveEpisodeFromPath(
+  videoPath: string,
+  fallbackTitle = "",
+): { season?: number; episode?: number } {
+  const fileName = basename(videoPath).replace(/\.[^.]+$/, "");
+  const parentName = basename(dirname(videoPath));
+  const fileInfo = parseEpisode(fileName);
+  const folderInfo = parseEpisode(parentName);
+  const torrentInfo = fallbackTitle ? parseEpisode(fallbackTitle) : { pack: false, label: "" };
+
+  const fallbackSeason = folderInfo.season ?? torrentInfo.season;
+
+  if (fileInfo.episode !== undefined) {
+    const season = fileInfo.season ?? fallbackSeason;
+    return {
+      ...(season !== undefined ? { season } : {}),
+      episode: fileInfo.episode,
+    };
+  }
+
+  // Handle numbered episode files inside a season folder like `Season 1/05 - Pilot.mkv`
+  // or `Season 1/E05.mkv` without confusing a release year for an episode number.
+  const bareEp = fileName.match(/^(?:episode|ep|e)?[\s._-]*(\d{1,3})(?:[\s._-]|$)/i);
+  if (bareEp && fallbackSeason !== undefined) {
+    const num = Number(bareEp[1]);
+    if (Number.isInteger(num) && num > 0 && num < 500) {
+      return { season: fallbackSeason, episode: num };
+    }
+  }
+
+  return fallbackSeason !== undefined ? { season: fallbackSeason } : {};
 }
 
 function pad(value: number): string {

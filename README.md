@@ -163,12 +163,13 @@ Press `w` for the downloads panel.
 * **Queueing** — `TORRENTX_MAX_PARALLEL_DOWNLOADS` (1–16, default 3) caps concurrent transfers; the rest wait and start automatically.
 * **Auto-seeding** — completed downloads seed by default so the next person can find them. Opt out per item with `p` in the Seeding tab.
 
-Downloads are not rate-capped. TorrentX uses DHT, local peer discovery, peer exchange, tracker discovery, rarest-piece selection and a 350-peer budget, and switches to sequential piece order past 90 % so the last few pieces do not crawl at one peer's pace.
+Downloads are not rate-capped. TorrentX uses DHT, local peer discovery, peer exchange, tracker discovery, sequential piece selection (so pieces flush cleanly to disk instead of sitting unfinished in RAM), a piece-size-capped store cache (default 8 slots), and a 350-peer budget.
 
 ```powershell
-$env:TORRENTX_MAX_CONNS = "400"      # 55-1200, default 350
-$env:TORRENTX_MAX_WEB_CONNS = "32"   # 1-96
-$env:TORRENTX_DOWNLOAD_STRATEGY = "rarest"  # or "sequential"
+$env:TORRENTX_MAX_CONNS = "400"             # 55-1200, default 350
+$env:TORRENTX_MAX_WEB_CONNS = "32"          # 1-96
+$env:TORRENTX_DOWNLOAD_STRATEGY = "rarest"  # or "sequential" (default)
+$env:TORRENTX_STORE_CACHE_SLOTS = "16"      # 0-512, default 8
 $env:TORRENTX_TRACKERS = "udp://...,udp://..."
 $env:TORRENTX_STALL_TIMEOUT_MS = "900000"
 ```

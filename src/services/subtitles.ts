@@ -2,6 +2,7 @@ import { gunzipSync } from "node:zlib";
 import { access, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { HttpClient } from "./http-client.js";
+import { parseEpisode } from "./episode-info.js";
 
 /**
  * Subtitles, without an API key.
@@ -157,17 +158,38 @@ export function subtitleQuery(title: string): string {
     .slice(0, 100);
 }
 
+/**
+ * Verify that a subtitle candidate matches the requested TV season and episode
+ * so OpenSubtitles search noise never saves the wrong episode's subtitle.
+ */
+export function matchesEpisodeCandidate(
+  candidate: SubtitleCandidate,
+  season: number,
+  episode: number,
+): boolean {
+  const text = `${candidate.fileName} ${candidate.releaseName}`.trim();
+  const info = parseEpisode(text);
+  if (info.episode !== undefined) {
+    if (info.season !== undefined && info.season !== season) return false;
+    const end = info.episodeEnd ?? info.episode;
+    return episode >= info.episode && episode <= end;
+  }
+  return candidate.matchedById && info.season === undefined;
+}
+
 export class SubtitleService {
   constructor(private readonly http: HttpClient) {}
 
   /**
-   * Find subtitles for a work. An IMDb id is exact; a text query is the
-   * fallback when the title could not be resolved.
+   * Find subtitles for a work or a specific TV episode. An IMDb id is exact;
+   * a text query (with optional `/episode-E/.../season-S`) is the fallback.
    */
   async find(
     options: {
       imdbId?: string | undefined;
       title: string;
+      season?: number | undefined;
+      episode?: number | undefined;
       language?: string | undefined;
       signal?: AbortSignal;
     },
@@ -175,14 +197,29 @@ export class SubtitleService {
     const lang = languageId(options.language);
     const digits = options.imdbId?.match(/^tt(\d+)$/)?.[1];
     const query = subtitleQuery(options.title);
-    const paths = [
+    const hasEpisode =
+      options.season !== undefined &&
+      options.episode !== undefined &&
+      Number.isInteger(options.season) &&
+      Number.isInteger(options.episode);
+
+    const searchKeys = [
       digits ? `imdbid-${digits}` : undefined,
       query ? `query-${encodeURIComponent(query)}` : undefined,
     ].filter((value): value is string => Boolean(value));
 
+    const paths = searchKeys.map((key) =>
+      hasEpisode
+        ? `episode-${options.episode}/${key}/season-${options.season}`
+        : key,
+    );
+
     for (const path of paths) {
       const candidates = await this.searchOne(path, lang, options.signal);
-      if (candidates.length > 0) return candidates;
+      const filtered = hasEpisode
+        ? candidates.filter((c) => matchesEpisodeCandidate(c, options.season!, options.episode!))
+        : candidates;
+      if (filtered.length > 0) return filtered;
     }
     return [];
   }
@@ -241,9 +278,15 @@ export class SubtitleService {
 }
 
 /** Whether a file already has a sidecar subtitle next to it. */
-export async function hasSubtitleBeside(videoPath: string): Promise<boolean> {
+export async function hasSubtitleBeside(videoPath: string, language?: string): Promise<boolean> {
   const stem = basename(videoPath, extnameOf(videoPath));
-  for (const suffix of ["en.srt", "eng.srt", "srt"]) {
+  const suffixes = new Set(["en.srt", "eng.srt", "srt"]);
+  if (language) {
+    const clean = language.trim().toLowerCase();
+    if (clean) suffixes.add(`${clean.slice(0, 3)}.srt`);
+    suffixes.add(`${languageId(clean)}.srt`);
+  }
+  for (const suffix of suffixes) {
     try {
       await access(join(dirname(videoPath), `${stem}.${suffix}`));
       return true;

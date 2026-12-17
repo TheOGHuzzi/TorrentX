@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, readdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { DownloadItem } from "../types/download.js";
+import { resolveEpisodeFromPath } from "./episode-info.js";
 
 /**
  * The last step of the journey: you downloaded a film, now watch it.
@@ -56,25 +57,81 @@ export function revealTargetFor(item: DownloadItem): RevealTarget {
   }
 }
 
-/** The playable video inside a finished download, when one can be found. */
-export function playableFileFor(item: DownloadItem): string | undefined {
+/** Folders inside packs that hold extras/samples rather than real episodes. */
+const SKIP_DIR_RE =
+  /^(?:samples?|extras?|featurettes?|bonus|behind[\s._-]*the[\s._-]*scenes|deleted[\s._-]*scenes|trailers?|interviews?|subs?|subtitles?)$/i;
+
+/** Filenames that denote a preview sample clip rather than a full episode/film. */
+const SKIP_FILE_RE = /(?:^|[\s._-])sample(?:[\s._-]|$)/i;
+
+const MAX_SCAN_DEPTH = 5;
+
+function isPlayableExtension(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return PLAYABLE.some((extension) => lower.endsWith(extension));
+}
+
+function collectPlayableFiles(dir: string, depth: number, out: string[]): void {
+  if (depth > MAX_SCAN_DEPTH) return;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (SKIP_DIR_RE.test(entry.name)) continue;
+      collectPlayableFiles(join(dir, entry.name), depth + 1, out);
+    } else if (entry.isFile()) {
+      if (!isPlayableExtension(entry.name)) continue;
+      const stem = entry.name.replace(/\.[^.]+$/, "");
+      if (SKIP_FILE_RE.test(stem)) continue;
+      out.push(join(dir, entry.name));
+    }
+  }
+}
+
+function comparePlayablePaths(a: string, b: string): number {
+  const epA = resolveEpisodeFromPath(a);
+  const epB = resolveEpisodeFromPath(b);
+  const hasEpA = epA.episode !== undefined;
+  const hasEpB = epB.episode !== undefined;
+
+  if (hasEpA !== hasEpB) return hasEpA ? -1 : 1;
+  if (hasEpA && hasEpB) {
+    const seasonDiff = (epA.season ?? 0) - (epB.season ?? 0);
+    if (seasonDiff !== 0) return seasonDiff;
+    const epDiff = (epA.episode ?? 0) - (epB.episode ?? 0);
+    if (epDiff !== 0) return epDiff;
+    return a.localeCompare(b, undefined, { numeric: true });
+  }
+
+  return (
+    basename(a).length - basename(b).length ||
+    a.localeCompare(b, undefined, { numeric: true })
+  );
+}
+
+/**
+ * All playable video files inside a finished download (walking subfolders for
+ * season/series packs and skipping sample/extra clips), ordered by episode or
+ * filename length.
+ */
+export function playableFilesFor(item: DownloadItem): string[] {
   const target = revealTargetFor(item);
   if (!target.isDirectory) {
-    return PLAYABLE.some((extension) => target.path.toLowerCase().endsWith(extension))
-      ? target.path
-      : undefined;
+    return isPlayableExtension(target.path) ? [target.path] : [];
   }
-  try {
-    const entries = readdirSync(target.path, { withFileTypes: true });
-    const videos = entries
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name)
-      .filter((file) => PLAYABLE.some((extension) => file.toLowerCase().endsWith(extension)))
-      .sort((a, b) => a.length - b.length);
-    return videos.length > 0 ? join(target.path, videos[0]!) : undefined;
-  } catch {
-    return undefined;
-  }
+  const found: string[] = [];
+  collectPlayableFiles(target.path, 0, found);
+  found.sort(comparePlayablePaths);
+  return found;
+}
+
+/** The primary playable video inside a finished download, when one can be found. */
+export function playableFileFor(item: DownloadItem): string | undefined {
+  return playableFilesFor(item)[0];
 }
 
 /** True when the download is finished enough to be worth opening. */

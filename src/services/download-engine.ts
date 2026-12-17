@@ -9,6 +9,8 @@ import { applyWebtorrentPatchesSync } from "../../scripts/webtorrent-patches.mjs
 import type { DownloadProgress } from "../types/download.js";
 import { infoHashFromMagnet } from "../utils/magnet.js";
 import {
+  cacheSlotsForPieceLength,
+  resolveDownloadTuning,
   resolveMetadataTimeout,
   resolveStallTimeoutMs,
   torrentAddOptions,
@@ -191,6 +193,21 @@ function applyEndgameStrategy(torrent: Torrent): void {
 }
 
 /**
+ * Clamp WebTorrent's CacheChunkStore LRU capacity once the torrent's piece
+ * size is known so 16-32 MiB-piece swarms never keep gigabytes in RAM.
+ */
+function capTorrentCacheSlots(torrent: Torrent, configuredSlots: number): void {
+  const capped = cacheSlotsForPieceLength(configuredSlots, torrent.pieceLength);
+  const store = (
+    torrent as unknown as { store?: { store?: { cache?: { max?: number } } } }
+  ).store;
+  const cache = store?.store?.cache;
+  if (cache && typeof cache.max === "number" && cache.max > capped) {
+    cache.max = capped;
+  }
+}
+
+/**
  * Bytes that are actually on disk, counted from the completed-piece bitfield.
  *
  * webtorrent's `torrent.downloaded` counts in-flight partial pieces too (a
@@ -305,7 +322,8 @@ export class DownloadEngine extends EventEmitter {
     await mkdir(downloadPath, { recursive: true });
     const client = await this.ensureClient();
 
-    const torrent = client.add(magnetOrTorrentPath, torrentAddOptions(downloadPath));
+    const tuning = resolveDownloadTuning();
+    const torrent = client.add(magnetOrTorrentPath, torrentAddOptions(downloadPath, tuning));
 
     // webtorrent leaves `torrent.infoHash` empty until metadata arrives, so a
     // caller that inspects the returned handle immediately would see "". The
@@ -321,11 +339,13 @@ export class DownloadEngine extends EventEmitter {
     // Dead magnets never fetch metadata, so bound the wait and surface an
     // error instead of hanging the download in "downloading" forever.
     if (torrent.ready) {
+      capTorrentCacheSlots(torrent, tuning.storeCacheSlots);
       this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
     } else {
       this.metadataWaiters.set(id, { lastCheckedAt: Date.now(), waitedMs: 0 });
       torrent.once("metadata", () => {
         this.metadataWaiters.delete(id);
+        capTorrentCacheSlots(torrent, tuning.storeCacheSlots);
         this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
       });
     }
