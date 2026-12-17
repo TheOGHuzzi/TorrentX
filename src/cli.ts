@@ -26,6 +26,11 @@ import { preconnectSources, shouldPreconnect } from "./services/preconnect.js";
 import type { MediaType } from "./types/search.js";
 import type { SearchEngine as SearchEngineType } from "./core/search-engine.js";
 import { installProcessErrorGuards } from "./services/process-guard.js";
+import {
+  isUpdatePromptDisabled,
+  maybePromptAndUpdate,
+  refreshUpdateCache,
+} from "./services/self-update.js";
 import { runInteractive } from "./ui/interactive.js";
 
 const VERSION = JSON.parse(
@@ -153,17 +158,40 @@ program
   .option("--vpn-interface <name>", "lock VPN kill switch to a specific network interface")
   .option("--no-cache", "skip cached search results")
   .option("--no-enrich", "disable metadata API enrichment")
-  .action(async (torrentOrMagnet: string | undefined, options: CliSearchOptions) => {
-    const { engine } = await ensureRuntime(options.tor, options.vpn, options.vpnInterface);
-    await runInteractive(
-      engine,
-      {
-        ...toSearchOptions(options),
-        ...(options.mobile === undefined ? {} : { mobile: options.mobile }),
-      },
-      torrentOrMagnet,
-    );
-  });
+  .option("--no-update-check", "skip interactive update check on launch")
+  .action(
+    async (
+      torrentOrMagnet: string | undefined,
+      options: CliSearchOptions & { updateCheck?: boolean },
+    ) => {
+      const skipUpdate = options.updateCheck === false || isUpdatePromptDisabled();
+      if (!skipUpdate) {
+        const updateResult = await maybePromptAndUpdate(VERSION);
+        if (updateResult.relaunched) {
+          process.exitCode = updateResult.exitCode ?? 0;
+          return;
+        }
+      }
+
+      const { engine, http } = await ensureRuntime(
+        options.tor,
+        options.vpn,
+        options.vpnInterface,
+      );
+      if (!skipUpdate) {
+        void refreshUpdateCache(http);
+      }
+
+      await runInteractive(
+        engine,
+        {
+          ...toSearchOptions(options),
+          ...(options.mobile === undefined ? {} : { mobile: options.mobile }),
+        },
+        torrentOrMagnet,
+      );
+    },
+  );
 
 addSearchOptions(
   program

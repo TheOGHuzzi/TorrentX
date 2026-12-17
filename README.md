@@ -50,7 +50,7 @@ npm run build
 npm link
 ```
 
-Run `torrentx` (or `npx torrentx`) to open the search bar. Press `?` at any time for keys (`d` downloads inside TorrentX, `o` opens in an external torrent client like qBittorrent, `Ctrl+D` opens Downloads from anywhere).
+Run `torrentx` (or `npx torrentx`) to open the search bar. When a newer release is available, TorrentX asks once on interactive launch whether you want to update before opening (`--no-update-check` or `TORRENTX_NO_UPDATE_CHECK=1` skips this). Press `?` at any time for keys (`d` downloads inside TorrentX, `o` opens in an external torrent client like qBittorrent, `Ctrl+D` opens Downloads from anywhere).
 
 ---
 
