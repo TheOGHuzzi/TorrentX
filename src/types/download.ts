@@ -1,3 +1,5 @@
+import type { MediaType } from "./search.js";
+
 export type DownloadStatus =
   | "queued"
   | "downloading"
@@ -12,6 +14,7 @@ export interface DownloadRecord {
   magnetUri: string;
   title: string;
   source: string;
+  mediaType?: MediaType;
   downloadPath: string;
   status: DownloadStatus;
   addedAt: string;

@@ -17,6 +17,7 @@ import {
 } from "./vpn-kill-switch.js";
 import { formatSize } from "../utils/size.js";
 import type { TorrentXConfig } from "../types/config.js";
+import type { MediaType } from "../types/search.js";
 import type {
   DownloadItem,
   DownloadProgress,
@@ -171,7 +172,12 @@ export class DownloadManager extends EventEmitter {
       const uri = entry.magnetUri ?? entry.torrentUrl;
       return Boolean(uri) && entry.id !== result.id;
     });
-    const item = await this.startDownloadFromUri(magnet, result.title, result.source);
+    const item = await this.startDownloadFromUri(
+      magnet,
+      result.title,
+      result.source,
+      result.mediaType,
+    );
     if (usable.length > 0) {
       this.fallbacks.set(item.id, usable.slice(0, MAX_FALLBACKS));
     }
@@ -210,7 +216,12 @@ export class DownloadManager extends EventEmitter {
     }
   }
 
-  async startDownloadFromUri(uri: string, customTitle?: string, source?: string): Promise<DownloadItem> {
+  async startDownloadFromUri(
+    uri: string,
+    customTitle?: string,
+    source?: string,
+    mediaType?: MediaType,
+  ): Promise<DownloadItem> {
     this.vpnSwitch?.assertUp();
     // Prevent duplicate downloads: check if this magnet/infohash is already in the list
     const incomingHash = infoHashFromMagnet(uri) ?? null;
@@ -252,6 +263,7 @@ export class DownloadManager extends EventEmitter {
       magnetUri: uri,
       title: stripControlChars(title).trim() || "Magnet link",
       source: source || (uri.startsWith("magnet:") ? "magnet" : "file"),
+      ...(mediaType ? { mediaType } : {}),
       downloadPath: this.downloadDir,
       status: "queued",
       addedAt: new Date().toISOString(),
@@ -471,7 +483,11 @@ export class DownloadManager extends EventEmitter {
       ? this.store.getTorrentFilePath(record.id)
       : sanitizeMagnet(record.magnetUri);
 
-    const handle = await this.engine.add(source, record.downloadPath, record.id);
+    const handle = await this.engine.add(source, record.downloadPath, record.id, {
+      title: record.title,
+      source: record.source,
+      ...(record.mediaType ? { mediaType: record.mediaType } : {}),
+    });
 
     // Update total bytes once metadata arrives (might differ from search result).
     if (handle.length > 0) {

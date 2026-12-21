@@ -7,7 +7,9 @@ import type WebTorrent from "webtorrent";
 import type { Torrent } from "webtorrent";
 import { applyWebtorrentPatchesSync } from "../../scripts/webtorrent-patches.mjs";
 import type { DownloadProgress } from "../types/download.js";
+import type { MediaType } from "../types/search.js";
 import { infoHashFromMagnet } from "../utils/magnet.js";
+import { findUnsafeExecutableInTorrent } from "./content-policy.js";
 import {
   cacheSlotsForPieceLength,
   resolveDownloadTuning,
@@ -247,6 +249,17 @@ export interface DownloadEngineOptions {
   maxSleepGapMs?: number;
 }
 
+export interface AddTorrentOptions {
+  /** Expected release title (used to exempt legitimate software/game repacks). */
+  title?: string;
+  /** Media type from search results (`movie`, `tv`, `game`, `software`, etc.). */
+  mediaType?: MediaType;
+  /** Source adapter id (e.g. `fitgirl`). */
+  source?: string;
+  /** Explicitly bypass executable-payload blocking for this download. */
+  allowExecutables?: boolean;
+}
+
 export interface TorrentHandle {
   infoHash: string;
   name: string;
@@ -317,6 +330,7 @@ export class DownloadEngine extends EventEmitter {
     magnetOrTorrentPath: string | Buffer,
     downloadPath: string,
     id: string,
+    addOptions: AddTorrentOptions = {},
   ): Promise<TorrentHandle> {
     // Ensure the download directory exists before WebTorrent tries to write.
     await mkdir(downloadPath, { recursive: true });
@@ -335,18 +349,49 @@ export class DownloadEngine extends EventEmitter {
 
     this.idToTorrent.set(id, torrent);
 
+    // Reject video torrents hiding executable payloads (.exe/.bat/.scr/etc.)
+    // synchronously inside metadata handling before WebTorrent requests any
+    // data pieces or writes payload bytes to disk.
+    const handleMetadataReady = () => {
+      const filePaths = (torrent.files ?? [])
+        .map((file) => file.path || file.name)
+        .filter((filePath): filePath is string => Boolean(filePath));
+      const unsafeFile = findUnsafeExecutableInTorrent(filePaths, {
+        title: addOptions.title || torrent.name,
+        ...(addOptions.mediaType ? { mediaType: addOptions.mediaType } : {}),
+        ...(addOptions.source ? { source: addOptions.source } : {}),
+        ...(addOptions.allowExecutables !== undefined
+          ? { allowExecutables: addOptions.allowExecutables }
+          : {}),
+      });
+      if (unsafeFile) {
+        this.emit(
+          "error",
+          id,
+          new Error(`Blocked unsafe torrent: contains executable file "${unsafeFile}"`),
+        );
+        this.clearProgressInterval(id);
+        this.clearMetadataTimer(id);
+        this.stallTrackers.delete(id);
+        this.idToTorrent.delete(id);
+        void torrent.destroy({ destroyStore: true });
+        return;
+      }
+
+      capTorrentCacheSlots(torrent, tuning.storeCacheSlots);
+      this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
+    };
+
     // Emit metadata once we know the torrent name/size/torrentFile bytes.
     // Dead magnets never fetch metadata, so bound the wait and surface an
     // error instead of hanging the download in "downloading" forever.
     if (torrent.ready) {
-      capTorrentCacheSlots(torrent, tuning.storeCacheSlots);
-      this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
+      handleMetadataReady();
     } else {
       this.metadataWaiters.set(id, { lastCheckedAt: Date.now(), waitedMs: 0 });
       torrent.once("metadata", () => {
         this.metadataWaiters.delete(id);
-        capTorrentCacheSlots(torrent, tuning.storeCacheSlots);
-        this.emit("metadata", id, torrent.name, torrent.length, torrent.torrentFile);
+        handleMetadataReady();
       });
     }
 

@@ -1,3 +1,5 @@
+import type { MediaType } from "../types/search.js";
+
 /**
  * A small, deliberately conservative content policy.
  *
@@ -40,7 +42,20 @@ const DECEPTIVE_PATTERNS: readonly RegExp[] = [
 ];
 
 /** An executable file name. */
-const EXECUTABLE = /\.(?:exe|scr|bat|cmd|vbs|ps1|jar)\b/;
+const EXECUTABLE = /\.(?:exe|scr|bat|cmd|vbs|vbe|ps1|psm1|msi|lnk|pif|com|hta|wsf|wsh|reg|jar|cpl|msc)\b/;
+/** Executable file extension at end of filename (or disguised double extension like `.exe.mkv`). */
+const DANGEROUS_PAYLOAD_FILE =
+  /\.(?:exe|scr|bat|cmd|vbs|vbe|ps1|psm1|msi|lnk|pif|com|hta|wsf|wsh|reg|jar|cpl|msc)(?:$|\.(?:mkv|mp4|avi|m4v|mov|webm|mpg|mpeg|wmv|flv|ts|m2ts)$)/i;
+/** Video file extensions inside a torrent manifest. */
+const VIDEO_FILE_EXT =
+  /\.(?:mkv|mp4|avi|m4v|mov|webm|mpg|mpeg|wmv|flv|ts|m2ts)$/i;
+/** Release-title tokens strongly indicating a video rather than software/game. */
+const VIDEO_TITLE_HINT =
+  /\b(?:2160p|1080p|720p|480p|4k|uhd|web-?dl|webrip|bluray|blu-?ray|brrip|bdrip|camrip|cam|hdcam|telecine|telesync|\bts\b|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|s\d{1,2}e\d{1,3})\b/i;
+/** Media types that should never contain executable payloads. */
+const VIDEO_MEDIA_TYPES = new Set<MediaType>(["movie", "tv", "anime", "documentary"]);
+/** Source adapter ids that legitimately distribute software or game executables. */
+const SOFTWARE_SOURCE_IDS = new Set(["fitgirl"]);
 /**
  * ...which is completely normal for a game or application release. Only an
  * executable that appears where a *video* should be is suspicious.
@@ -52,6 +67,59 @@ export function isDeceptiveTitle(title: string): boolean {
   const lower = title.toLowerCase();
   if (DECEPTIVE_PATTERNS.some((pattern) => pattern.test(lower))) return true;
   return EXECUTABLE.test(lower) && !SOFTWARE_RELEASE_HINT.test(lower);
+}
+
+/**
+ * True when a download is expected to contain executables (games, software,
+ * repacks, installers, or explicit software sources).
+ */
+export function shouldAllowExecutables(
+  title: string,
+  mediaType?: MediaType,
+  source?: string,
+): boolean {
+  if (mediaType === "game" || mediaType === "software") return true;
+  if (source && SOFTWARE_SOURCE_IDS.has(source.toLowerCase())) return true;
+  return SOFTWARE_RELEASE_HINT.test(title.toLowerCase());
+}
+
+/**
+ * Inspect a torrent's file manifest once metadata arrives and return the first
+ * offending executable filename when a video/media torrent hides an executable
+ * payload (a common bait tactic on newly released films).
+ *
+ * Legitimate game and software downloads are explicitly exempted.
+ */
+export function findUnsafeExecutableInTorrent(
+  filePaths: readonly string[],
+  options: {
+    title?: string;
+    mediaType?: MediaType;
+    source?: string;
+    allowExecutables?: boolean;
+  } = {},
+): string | undefined {
+  if (options.allowExecutables === true || filePaths.length === 0) return undefined;
+
+  const title = options.title ?? "";
+  if (shouldAllowExecutables(title, options.mediaType, options.source)) {
+    return undefined;
+  }
+
+  const isVideoContext =
+    (options.mediaType !== undefined && VIDEO_MEDIA_TYPES.has(options.mediaType)) ||
+    VIDEO_TITLE_HINT.test(title) ||
+    filePaths.some((file) => VIDEO_FILE_EXT.test(file) || VIDEO_TITLE_HINT.test(file));
+
+  if (!isVideoContext) return undefined;
+
+  for (const filePath of filePaths) {
+    const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
+    if (DANGEROUS_PAYLOAD_FILE.test(fileName)) {
+      return fileName;
+    }
+  }
+  return undefined;
 }
 
 /** The single gate the search engine applies to every candidate result. */
