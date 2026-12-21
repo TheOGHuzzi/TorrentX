@@ -1,8 +1,8 @@
 class Torrentx < Formula
   desc "Find any film or show from your terminal, and actually download it"
   homepage "https://github.com/TheOGHuzzi/TorrentX"
-  url "https://registry.npmjs.org/torrentx/-/torrentx-0.4.9.tgz"
-  sha256 "859958168c35464efbf4110a2e06450a29f91ffbf5a2d1bd667a53a44798e76d"
+  url "https://registry.npmjs.org/torrentx/-/torrentx-0.4.10.tgz"
+  sha256 "9212372fe7b22326abc23ae1aa0e50c6bed34119f04b9cdd34b193281a9c7c26"
   license "MIT"
 
   depends_on "node"
